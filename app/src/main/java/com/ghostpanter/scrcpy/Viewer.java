@@ -68,7 +68,7 @@ final class Viewer {
         }
         surface.setOnTouchListener((v,e)->{
             if(e.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN){
-                used=-1;if(full)fullscreen(false);return true;
+                lift();used=-1;if(full)fullscreen(false);return true;
             }
             return !control||touch(v,e);
         });
@@ -78,7 +78,7 @@ final class Viewer {
         home.btn(bar,"断开",true,v->home.page());
         tx.scheduleAtFixedRate(()->write(Lan.PING,0,null,0),0,3,TimeUnit.SECONDS);
         surface.getHolder().addCallback(new SurfaceHolder.Callback(){
-            public void surfaceCreated(SurfaceHolder sh){new Thread(()->decode(sh.getSurface()),"lan-decoder").start();}
+            public void surfaceCreated(SurfaceHolder sh){new Thread(()->receive(sh.getSurface()),"lan-receive").start();}
             public void surfaceChanged(SurfaceHolder sh,int f,int w,int h){}
             public void surfaceDestroyed(SurfaceHolder sh){dispose();}
         });
@@ -88,9 +88,33 @@ final class Viewer {
         double scale=Math.min(stage.getWidth()/(double)width,stage.getHeight()/(double)height);
         surface.setLayoutParams(new FrameLayout.LayoutParams((int)(scale*width),(int)(scale*height),Gravity.CENTER));
     }
+    float x,y;
+    boolean held;
+    long lastMove;
+    final Runnable pulse=()->refresh();
+    void refresh(){
+        if(held&&!done){send(Lan.MOVE,new float[]{x,y},0);home.ui.postDelayed(pulse,350);}
+    }
+    void lift(){
+        if(!held)return;
+        held=false;home.ui.removeCallbacks(pulse);send(Lan.UP,new float[]{x,y},0);
+    }
     boolean touch(View v,MotionEvent e){
         if(epoch==0)return false;
         int act=e.getActionMasked();
+        if((epoch&Lan.LIVE)!=0){
+            if(e.getPointerCount()!=1||act==MotionEvent.ACTION_CANCEL){lift();return true;}
+            x=Math.min(1,Math.max(0,e.getX()/v.getWidth()));
+            y=Math.min(1,Math.max(0,e.getY()/v.getHeight()));
+            if(act==MotionEvent.ACTION_DOWN){
+                held=true;lastMove=e.getEventTime();send(Lan.DOWN,new float[]{x,y},0);
+                home.ui.postDelayed(pulse,350);
+            }else if(act==MotionEvent.ACTION_UP)lift();
+            else if(held&&act==MotionEvent.ACTION_MOVE&&e.getEventTime()-lastMove>=15){
+                lastMove=e.getEventTime();send(Lan.MOVE,new float[]{x,y},0);
+            }
+            return true;
+        }
         if(act==MotionEvent.ACTION_DOWN){used=0;downEvent=e.getEventTime();downClock=android.os.SystemClock.uptimeMillis();}
         if(act==MotionEvent.ACTION_CANCEL||e.getPointerCount()!=1)used=-1;
         if(used<0)return true;
@@ -112,22 +136,63 @@ final class Viewer {
         try{
             DataOutputStream o=link.out;o.writeByte(op);
             if(op!=Lan.PING)o.writeInt(token);
-            if(points!=null){o.writeShort(ms);o.writeByte(points.length/2);for(float n:points)o.writeShort(Math.round(n*65535));}
+            if(points!=null){if(op==Lan.TOUCH){o.writeShort(ms);o.writeByte(points.length/2);}for(float n:points)o.writeShort(Math.round(n*65535));}
             o.flush();
         }catch(Exception e){home.close(link);}
+    }
+    static final class Packet {
+        int token,w,h,flags;
+        long stamp;
+        byte[] data;
+    }
+    final ArrayBlockingQueue<Packet> queue=new ArrayBlockingQueue<>(8);
+    Thread decoder;
+    void receive(Surface sink){
+        decoder=new Thread(()->decode(sink),"lan-decode");decoder.start();
+        Packet format=null,config=null;
+        boolean skip=false;
+        try{
+            DataInputStream in=link.in;
+            while(!done){
+                int op=in.readUnsignedByte();
+                if(op==Lan.PING)continue;
+                Packet p=new Packet();
+                if(op==Lan.FORMAT){
+                    p.token=in.readInt();p.w=in.readInt();p.h=in.readInt();
+                    if(p.w<16||p.h<16||p.w>1920||p.h>1920)break;
+                    queue.clear();format=p;config=null;skip=false;queue.add(p);continue;
+                }
+                if(op!=Lan.VIDEO||format==null)break;
+                p.flags=in.readInt();p.stamp=in.readLong();int n=in.readInt();
+                if(n<=0||n>2097152)break;
+                p.data=new byte[n];in.readFully(p.data);bytes+=n;
+                boolean key=(p.flags&MediaCodec.BUFFER_FLAG_KEY_FRAME)!=0;
+                if((p.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)!=0)config=p;
+                // Never feed predicted frames after dropping a reference frame.
+                if(!skip&&queue.remainingCapacity()==0){
+                    queue.clear();skip=true;
+                    if(!key&&(format.token&Lan.LIVE)!=0){
+                        int token=format.token;tx.execute(()->write(Lan.SYNC,token,null,0));
+                    }
+                }
+                if(skip){
+                    if(!key)continue;
+                    queue.add(format);
+                    if(config!=null&&config!=p)queue.add(config);
+                    skip=false;
+                }
+                queue.add(p);
+            }
+        }catch(Exception e){if(!done)Log.e(e,"receive");}
+        finally{decoder.interrupt();home.close(link);}
     }
     void decode(Surface sink){
         MediaCodec codec=null;
         try{
-            DataInputStream in=link.in;
-
-            byte[] packet=new byte[65536];
-            while(!done){
-                int op=in.readUnsignedByte();
-                if(op==Lan.PING){continue;}
-                if(op==Lan.FORMAT){
-                    int token=in.readInt(),w=in.readInt(),h=in.readInt();
-                    if(w<16||h<16||w>1920||h>1920)break;
+            while(!done&&!Thread.currentThread().isInterrupted()){
+                Packet p=queue.take();
+                if(p.data==null){
+                    int token=p.token,w=p.w,h=p.h;
                     if(codec!=null)stopDecoder(codec);
                     codec=MediaCodec.createDecoderByType("video/avc");
                     MediaFormat format=MediaFormat.createVideoFormat("video/avc",w,h);
@@ -138,19 +203,17 @@ final class Viewer {
                     MediaCodec current=codec;
                     output=new Thread(()->render(current),"lan-render");
                     output.start();
-                    home.later(id,()->{width=w;height=h;used=-1;epoch=token;fit();});continue;
+                    home.later(id,()->{if(epoch!=token)lift();width=w;height=h;used=-1;epoch=token;fit();});continue;
                 }
-                if(op!=Lan.VIDEO||codec==null)break;
-                int flags=in.readInt();long stamp=in.readLong();int length=in.readInt();
-                if(length<=0||length>2097152)break;
-                if(length>packet.length)packet=new byte[length];in.readFully(packet,0,length);
+                byte[] packet=p.data;
+                int flags=p.flags,length=packet.length;long stamp=p.stamp;
                 int idx;
                 while((idx=codec.dequeueInputBuffer(10000))<0){
-                    if(done||!output.isAlive())return;
+                    if(done||Thread.currentThread().isInterrupted()||!output.isAlive())return;
                 }
                 codec.getInputBuffer(idx).put(packet,0,length);
                 codec.queueInputBuffer(idx,0,length,stamp,flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG);
-                bytes+=length;
+
             }
         }catch(Exception e){if(!done)Log.e(e,"decoder");}
         finally{
@@ -162,7 +225,11 @@ final class Viewer {
     void stopDecoder(MediaCodec codec){
         if(output!=null){
             output.interrupt();
-            try{output.join();}catch(InterruptedException e){Thread.currentThread().interrupt();}
+            boolean interrupted=Thread.interrupted();
+            while(output.isAlive()){
+                try{output.join();}catch(InterruptedException e){interrupted=true;}
+            }
+            if(interrupted)Thread.currentThread().interrupt();
             output=null;
         }
         codec.release();
@@ -188,6 +255,7 @@ final class Viewer {
     void dispose(){
         if(done)return;
         if(full)fullscreen(false);
+        held=false;home.ui.removeCallbacks(pulse);
         done=true;tx.shutdownNow();home.close(link);
     }
 }

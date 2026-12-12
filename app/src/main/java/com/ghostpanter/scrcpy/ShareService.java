@@ -19,7 +19,9 @@ public final class ShareService extends Service {
     static final String STOP="cn.lanscreen.STOP";
     final Handler main=new Handler(Looper.getMainLooper());
     volatile boolean running;
-    volatile int epoch;
+    volatile int epoch=Lan.LIVE;
+    volatile boolean sync;
+    void lift(){RemoteTouch r=RemoteTouch.active;if(r!=null)r.finishStroke();}
     Lan lan;
     MediaProjection projection;
     VirtualDisplay display;
@@ -67,6 +69,16 @@ public final class ShareService extends Service {
                 int op=lan.in.readUnsignedByte();
                 if(op==Lan.PING)continue;
                 if(op==Lan.END)break;
+                if(op==Lan.SYNC){if(lan.in.readInt()==epoch)sync=true;continue;}
+                if(op>=Lan.DOWN&&op<=Lan.UP&&touch){
+                    int gen=lan.in.readInt();
+                    float x=lan.in.readUnsignedShort()/65535f,y=lan.in.readUnsignedShort()/65535f;
+                    main.post(()->{
+                        RemoteTouch r=RemoteTouch.active;
+                        if(running&&gen==epoch&&r!=null)r.live(op,x,y);
+                    });
+                    continue;
+                }
                 if(!touch||op<Lan.TOUCH||op>Lan.HOME)break;
                 int generation=lan.in.readInt();
                 int ms=0;
@@ -93,6 +105,7 @@ public final class ShareService extends Service {
     void capture(){
         try{
             StreamOptions opt=new StreamOptions(this);
+            boolean limit=opt.enabled("limit");
             boolean adaptive=opt.enabled("adaptive");
             lan.socket.setSendBufferSize(65536);
             DataOutputStream out=lan.out;
@@ -113,20 +126,27 @@ public final class ShareService extends Service {
                 long adjust=SystemClock.elapsedRealtime();
                 f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1);
                 f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,500000);
-                MediaCodec codec=MediaCodec.createEncoderByType("video/avc");Surface surface=null;
+                MediaCodec codec=MediaCodec.createEncoderByType("video/avc");Surface surface=null;FrameGate gate=null;
                 try{
                     codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
                     surface=codec.createInputSurface();codec.start();
+                    Surface source=surface;
+                    if(limit){
+                        gate=new FrameGate();
+                        try{source=gate.start(surface,w,h,opt.fps);}
+                        catch(Exception e){gate.close();gate=null;limit=false;Log.e(e,"sampler fallback");}
+                    }
                     synchronized(this){
                         if(!running)break;
                         if(display==null)display=projection.createVirtualDisplay("LanScreen",w,h,dm.densityDpi,
-                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,surface,null,main);
-                        else{display.resize(w,h,dm.densityDpi);display.setSurface(surface);}
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,source,null,main);
+                        else{display.resize(w,h,dm.densityDpi);display.setSurface(source);}
                     }
-                    out.writeByte(Lan.FORMAT);out.writeInt(++epoch);out.writeInt(w);out.writeInt(h);out.flush();
+                    main.post(this::lift);out.writeByte(Lan.FORMAT);out.writeInt(++epoch);out.writeInt(w);out.writeInt(h);out.flush();
                     MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
-                    byte[] block=new byte[32768];long nextCheck=0,nextPing=0;
+                    byte[] block=new byte[32768];long nextCheck=0,nextPing=0,nextSync=0;
                     while(running){
+                        if(gate!=null&&gate.failed){limit=false;break;}
                         if(SystemClock.uptimeMillis()>nextPing){
                             out.writeByte(Lan.PING);out.flush();nextPing=SystemClock.uptimeMillis()+3000;
                         }
@@ -135,7 +155,13 @@ public final class ShareService extends Service {
                             if(cur.widthPixels!=dm.widthPixels||cur.heightPixels!=dm.heightPixels)break;
                             nextCheck=SystemClock.uptimeMillis()+300;
                         }
-                        int idx=codec.dequeueOutputBuffer(info,100000);
+                        if(sync&&SystemClock.uptimeMillis()>=nextSync){
+                            sync=false;nextSync=SystemClock.uptimeMillis()+500;
+                            Bundle request=new Bundle();
+                            request.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);
+                            try{codec.setParameters(request);}catch(RuntimeException ignored){}
+                        }
+                        int idx=codec.dequeueOutputBuffer(info,30000);
                         if(idx<0)continue;
                         try{
                             if(info.size==0)continue;
@@ -167,6 +193,7 @@ public final class ShareService extends Service {
                     }
                 }finally{
                     synchronized(this){if(display!=null)display.setSurface(null);}
+                    if(gate!=null)gate.close();
                     codec.release();if(surface!=null)surface.release();
                 }
             }
@@ -178,7 +205,7 @@ public final class ShareService extends Service {
         release();stopSelf();
     }
     synchronized void release(){
-        running=false;if(active==this)active=null;
+        running=false;lift();if(active==this)active=null;
         if(registered){unregisterReceiver(screen);registered=false;}
         if(lan!=null){Lan old=lan;lan=null;new Thread(old::close).start();}
         if(display!=null){display.release();display=null;}

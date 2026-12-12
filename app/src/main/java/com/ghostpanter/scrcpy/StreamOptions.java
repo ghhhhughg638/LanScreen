@@ -1,6 +1,6 @@
 package com.ghostpanter.scrcpy;
 
-import android.app.AlertDialog;
+
 import android.content.*;
 import android.os.Build;
 import android.view.*;
@@ -23,10 +23,7 @@ final class StreamOptions {
     }
     static String rate(int kbps){return (kbps%1000==0?Integer.toString(kbps/1000):Double.toString(kbps/1000.0))+" Mbps";}
     void toggle(Home h,LinearLayout group,String key,String label,String detail){
-        Switch s=new Switch(h);s.setText(label);s.setTextColor(Home.INK);s.setTextSize(16);
-        s.setChecked(enabled(key));s.setMinHeight(h.dp(48));s.setPadding(0,0,h.dp(4),0);
-        group.addView(s,-1,-2);
-        s.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean(key,on).apply());
+        Controls.toggle(h,group,label,enabled(key),on->prefs.edit().putBoolean(key,on).apply());
         if(detail!=null)h.text(group,detail,13,Home.MUTED,false);
     }
     void pick(Home h,LinearLayout group,String label,String key,int value,int[] values,String unit){
@@ -36,10 +33,9 @@ final class StreamOptions {
             choices[i]=unit==null?rate(values[i]):values[i]+unit;
         }
         int position=selected;
-        h.btn(group,label+"    "+choices[position]+"  ›",false,v->new AlertDialog.Builder(h)
-            .setTitle(label).setSingleChoiceItems(choices,position,(d,n)->{
-                prefs.edit().putInt(key,values[n]).apply();d.dismiss();h.settings();
-            }).show());
+        h.btn(group,label+"    "+choices[position]+"  ›",false,v->Controls.choose(h,label,choices,position,n->{
+                prefs.edit().putInt(key,values[n]).apply();h.settings();
+            }));
     }
     void show(Home h){
         LinearLayout title=h.row(h.root,true);
@@ -48,21 +44,22 @@ final class StreamOptions {
         LinearLayout send=h.card();
         h.text(send,"共享画质",19,Home.INK,true);
         h.text(send,"在被控手机上设置，下次共享生效。",14,Home.MUTED,false);
-        String[] choices=names.clone();
+        String[] choices=names.clone();choices[4]+="\n分别设置分辨率、帧率和码率";
         for(int i=0;i<profiles.length;i++){
             int[] p=profiles[i];choices[i]+="\n"+describe(p[0],p[1],p[2]);
         }
         h.btn(send,names[preset]+"    ·    "+describe(edge,fps,kbps)+"   ›",true,v->
-            new AlertDialog.Builder(h).setTitle("选择画质").setSingleChoiceItems(choices,preset,(d,i)->{
+            Controls.choose(h,"选择画质",choices,preset,i->{
                 SharedPreferences.Editor e=prefs.edit().putInt("preset",i);
                 if(i==4&&!prefs.contains("edge"))e.putInt("edge",edge).putInt("fps",fps).putInt("kbps",kbps);
-                e.apply();d.dismiss();h.settings();
-            }).show());
+                e.apply();h.settings();
+            }));
         if(preset==4){
             pick(h,send,"最长边","edge",edge,new int[]{720,960,1280,1600,1920}," px");
             pick(h,send,"目标帧率","fps",fps,new int[]{15,24,30,45,60}," FPS");
             pick(h,send,"目标码率","kbps",kbps,new int[]{750,1000,1500,2000,3000,4000,5000,6000,8000,10000,12000},null);
         }
+        toggle(h,send,"limit","编码前限帧","高刷新率屏幕按目标帧率取最新画面，异常时可关闭。");
         toggle(h,send,"adaptive","自动调节码率","发送变慢时降低码率，恢复后逐步调回。");
         LinearLayout receive=h.card();
         h.text(receive,"观看与控制",19,Home.INK,true);
@@ -75,7 +72,7 @@ final class StreamOptions {
         if(Build.VERSION.SDK_INT>=33&&h.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)
             h.btn(tools,"允许通知，方便随时停止",false,v->h.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},10));
         h.btn(tools,"专业模式  ·  ADB 扫码",false,v->h.startActivity(new Intent(h,QrPair.class)));
-        h.btn(tools,"开源许可  ·  v1.4.0",false,v->h.startActivity(new Intent(h,Licenses.class)));
+        h.btn(tools,"开源许可  ·  v1.5.0",false,v->h.startActivity(new Intent(h,Licenses.class)));
         h.text(h.root,"恢复默认设置",15,Home.TEAL,true).setOnClickListener(v->{
             prefs.edit().clear().apply();h.settings();
         });

@@ -14,7 +14,7 @@ import java.util.*;
 import javax.net.ssl.*;
 
 public final class Home extends Activity {
-    static final int INK=0xff143237, TEAL=0xff006858, MUTED=0xff486669, PAPER=0xffeff5f3;
+    static final int INK=0xff17233f, TEAL=Controls.BLUE, MUTED=0xff546480, PAPER=0xfff0f3fa;
     final Handler ui=new Handler(Looper.getMainLooper());
     LinearLayout root,devices;
     TextView state;
@@ -42,11 +42,11 @@ public final class Home extends Activity {
     TextView btn(LinearLayout l,String label,boolean primary,View.OnClickListener on){
         TextView t=text(l,label,15,primary?Color.WHITE:TEAL,true);
         t.setGravity(Gravity.CENTER);t.setMinHeight(dp(48));t.setFocusable(true);
-        t.setBackground(bg(primary?TEAL:0xffdef0e9,14));t.setOnClickListener(on);
+        t.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x356578ff),bg(primary?TEAL:Controls.FAINT,14),null));t.setOnClickListener(on);
         ((LinearLayout.LayoutParams)t.getLayoutParams()).setMargins(dp(2),dp(5),dp(2),dp(5));return t;
     }
     LinearLayout card(){
-        LinearLayout l=row(root,false);l.setBackground(bg(Color.WHITE,22));int p=dp(18);l.setPadding(p,p,p,p);
+        LinearLayout l=row(root,false);l.setBackground(bg(Color.WHITE,22));l.setElevation(dp(2));int p=dp(18);l.setPadding(p,p,p,p);
         ((LinearLayout.LayoutParams)l.getLayoutParams()).topMargin=dp(16);return l;
     }
     public void onCreate(Bundle b){

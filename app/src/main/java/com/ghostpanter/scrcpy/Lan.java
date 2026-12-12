@@ -11,6 +11,8 @@ import java.util.Locale;
 final class Lan implements Closeable {
     static final String TYPE="_lanscreen13._tcp.";
     static final int VIDEO=1, FORMAT=2, PING=3, TOUCH=4, BACK=5, HOME=6, END=7, ACCEPT=8;
+    // Older viewers echo the entire positive epoch and keep sending legacy gestures.
+    static final int LIVE=1<<30, DOWN=9, MOVE=10, UP=11, SYNC=12;
     static final int MAGIC=0x4c533133;
     final SSLSocket socket;
     final DataInputStream in;

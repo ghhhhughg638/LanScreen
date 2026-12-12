@@ -21,7 +21,7 @@ assert hashlib.sha256(P('deps/server.jar').read_bytes()).hexdigest()=='deacb991e
 shutil.copy('deps/server.jar',s/'assets/scrcpy-server.jar')
 xml=(s/'AndroidManifest.xml').read_text(encoding='utf8')
 xml=re.sub(r'<uses-permission\s+android:name="android.permission.(WRITE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|READ_PHONE_STATE)".*?/>','',xml,flags=re.S)
-xml=xml.replace('<manifest ','<manifest package="cn.lanscreen.mobile" android:versionCode="6" android:versionName="1.4.0" ').replace('android:name=".','android:name="com.ghostpanter.scrcpy.')
+xml=xml.replace('<manifest ','<manifest package="cn.lanscreen.mobile" android:versionCode="7" android:versionName="1.5.0" ').replace('android:name=".','android:name="com.ghostpanter.scrcpy.')
 (out/'AndroidManifest.xml').write_text(xml,encoding='utf8')
 run(bt/'aapt2.exe','compile','--dir',s/'res','-o',out/'res.zip')
 run(bt/'aapt2.exe','link','-I',jar,'--manifest',out/'AndroidManifest.xml','--min-sdk-version','28','--target-sdk-version','35','--custom-package','com.ghostpanter.scrcpy','--java',out,'-A',s/'assets','-o',out/'base.apk',out/'res.zip')
