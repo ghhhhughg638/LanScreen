@@ -19,7 +19,7 @@ public final class Home extends Activity {
     LinearLayout root,devices;
     TextView state;
     volatile int cycle;
-    boolean sharing,asking,allowTouch,visible;
+    boolean asking,allowTouch,visible;
     volatile Closeable socket;
     volatile SSLServerSocket listener;
     NsdManager.RegistrationListener reg;
@@ -52,27 +52,29 @@ public final class Home extends Activity {
     public void onCreate(Bundle b){
         super.onCreate(b);getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(PAPER);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        if(b!=null)sharing=b.getBoolean("share");
+
     }
-    protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putBoolean("share",sharing);}
-    protected void onResume(){super.onResume();visible=true;if(!asking&&viewer==null&&incoming==null)page();}
+
+    protected void onResume(){super.onResume();visible=true;if(!asking&&viewer==null&&incoming==null)page();if(scanAfterPermission){scanAfterPermission=false;scanCode();}}
     protected void onPause(){visible=false;super.onPause();}
     protected void onStop(){
         if(!asking)reset();super.onStop();
     }
     protected void onDestroy(){reset();super.onDestroy();}
     public void onBackPressed(){
-        if(viewer!=null||incoming!=null){page();return;}
+        if(busy||viewer!=null||incoming!=null){page();return;}
         super.onBackPressed();
     }
     void later(int id,Runnable r){ui.post(()->{if(id==cycle&&!isDestroyed()&&!isFinishing())r.run();});}
     void close(Closeable c){if(c!=null)new Thread(()->{try{c.close();}catch(Exception ignored){}}).start();}
-    void unpublish(){
+    void unregister(){
         if(reg!=null){try{getSystemService(NsdManager.class).unregisterService(reg);}catch(Exception ignored){}reg=null;}
-        close(listener);listener=null;
+    }
+    void unpublish(){
+        unregister();close(listener);listener=null;
     }
     void reset(){
-        cycle++;unpublish();close(socket);socket=null;incoming=null;
+        cycle++;busy=false;secret="";expires=0;pin=null;preference="";unpublish();close(socket);socket=null;incoming=null;
         if(prompt!=null){prompt.dismiss();prompt=null;}
         if(viewer!=null){viewer.dispose();viewer=null;}
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -84,7 +86,7 @@ public final class Home extends Activity {
         if(Build.VERSION.SDK_INT>=30)Ui.padForInsets(sc,WindowInsets.Type.systemBars());
         root=new LinearLayout(this);root.setOrientation(1);sc.addView(root,-1,-2);
         text(root,"局域屏   /   LanScreen",23,INK,true);
-        text(root,"本机   ·   "+Lan.model(),14,MUTED,false);
+        deviceId=Invite.random(6);text(root,"本机   ·   "+Lan.model()+"   ·   "+deviceId.substring(0,4),14,MUTED,false);
         if(ShareService.active!=null||ShareService.pending.get()!=null){
             LinearLayout l=card();text(l,"正在共享本机屏幕",21,INK,true);
             text(l,"请勿打开含有密码、验证码或支付信息的页面。",15,MUTED,false);
@@ -99,112 +101,229 @@ public final class Home extends Activity {
                 else ui.postDelayed(this,600);
             }},600);return;
         }
-        if(ShareService.message!=null){text(root,ShareService.message,14,TEAL,true);ShareService.message=null;sharing=false;}
-        LinearLayout tabs=row(root,true);
-        btn(tabs,"控制设备",!sharing,v->{sharing=false;page();});
-        btn(tabs,"共享屏幕",sharing,v->{sharing=true;page();});
+        if(ShareService.message!=null){text(root,ShareService.message,14,TEAL,true);ShareService.message=null;}
+        text(root,"同一 Wi-Fi 下打开局域屏，选择要连接的手机。",14,MUTED,false);
         LinearLayout l=card();
-        text(l,sharing?"让另一台手机连接":"附近的手机",21,INK,true);
-        text(l,sharing?"请在另一台手机上选择「控制设备」，点选本机。只有你确认后才会共享。":"两台手机连同一个 Wi-Fi，在另一台手机上打开局域屏，点「共享屏幕」。",15,MUTED,false);
-        state=text(l,sharing?"正在准备…":"正在查找附近设备…",14,TEAL,true);
+        text(l,"附近设备",21,INK,true);
+        state=text(l,"正在查找…",14,TEAL,true);
         state.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         devices=row(l,false);
-        if(sharing){
-            LinearLayout permission=card();
-            text(permission,"触摸协助   ·   可选",17,INK,true);
-            text(permission,RemoteTouch.active!=null?"已开启服务。每次连接仍需单独允许操作。":"仅观看无需开启。允许对方点击、滑动时，请先在无障碍设置中开启「局域屏 · 触摸协助」。",14,MUTED,false);
-            btn(permission,"无障碍设置",false,v->startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)));
-            if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)
-                btn(permission,"允许通知，方便随时停止",false,v->requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},10));
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            serve(id);
-        }else{
-            btn(root,"重新查找",false,v->page());
-            LinearLayout adb=card();
-            text(adb,"专业模式",17,INK,true);
-            text(adb,"另一台手机没装局域屏？可通过系统无线调试扫码连接。",14,MUTED,false);
-            btn(adb,"打开 ADB 扫码",false,v->startActivity(new Intent(this,QrPair.class)));
-            scan(id);
+        LinearLayout actions=row(root,true);
+        btn(actions,"出示连接码",false,v->showCode());
+        btn(actions,"扫一扫",true,v->scanCode());
+        LinearLayout permission=card();
+        text(permission,"触摸协助   ·   "+(RemoteTouch.active==null?"未开启":"已开启"),17,INK,true);
+        text(permission,"只看屏幕无需开启。需要对方操作时，在共享手机上开启服务，每次连接单独确认。",14,MUTED,false);
+        btn(permission,"无障碍设置",false,v->startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)
+            btn(permission,"允许通知，方便随时停止",false,v->requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},10));
+        btn(root,"专业模式  ·  ADB 扫码",false,v->startActivity(new Intent(this,QrPair.class)));
+        text(root,"开源许可    ·    v1.3.0",13,MUTED,false).setOnClickListener(v->startActivity(new Intent(this,Licenses.class)));
+        serve(id);
+        if(scanned!=null){
+            Invite q=scanned;scanned=null;
+            prompt=new AlertDialog.Builder(this,android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle("选择连接方式").setMessage("扫码后仍需核对两端字符。")
+                .setPositiveButton("共享给对方",(d,w)->connect(q,true))
+                .setNeutralButton("控制对方",(d,w)->connect(q,false))
+                .setNegativeButton("取消",null).show();
         }
-        TextView license=text(root,"开源许可    ·    v1.2.1",13,MUTED,false);license.setGravity(Gravity.CENTER);
-        license.setOnClickListener(v->startActivity(new Intent(this,Licenses.class)));
+    }
+    Invite scanned;
+    boolean scanAfterPermission,busy;
+    volatile String secret="";
+    String deviceId,pin;
+    long expires;
+    int port;
+    String preference="";
+    boolean requestedShare;
+    ImageView codeView;
+    void scanCode(){
+        if(busy){Toast.makeText(this,"请先取消当前连接",Toast.LENGTH_SHORT).show();return;}
+        if(checkSelfPermission(android.Manifest.permission.CAMERA)!=0){
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA},71);return;
+        }
+        startActivityForResult(new Intent(this,Scan.class),72);
+    }
+    public void onRequestPermissionsResult(int req,String[] p,int[] results){
+        super.onRequestPermissionsResult(req,p,results);
+        if(req==71){
+            if(results.length>0&&results[0]==0)scanAfterPermission=true;
+            else Toast.makeText(this,"相机未授权，仍可使用附近设备",Toast.LENGTH_LONG).show();
+        }
+    }
+    void showCode(){
+        if(busy||listener==null||pin==null){Toast.makeText(this,"连接服务正在准备，请稍后再试",Toast.LENGTH_SHORT).show();return;}
+        try{
+            List<String> ips=Invite.addresses();
+            if(ips.isEmpty())throw new IOException();
+            busy=true;secret=Invite.random(16);expires=SystemClock.elapsedRealtime()+120000;
+            int id=cycle;
+            LinearLayout box=new LinearLayout(this);box.setOrientation(1);box.setPadding(dp(18),0,dp(18),0);
+            codeView=new ImageView(this);box.addView(codeView,-1,Math.min(dp(240),getResources().getDisplayMetrics().heightPixels/2));
+            TextView tip=text(box,"",14,MUTED,false);tip.setGravity(Gravity.CENTER);
+            int[] index={0};
+            Runnable draw=()->{
+                String ip=ips.get(index[0]);
+                codeView.setImageBitmap(QrCodes.encode(new Invite(ip,port,secret,pin).encode(),780));
+                tip.setText("用另一台手机的「扫一扫」连接\n两分钟有效  ·  "+ip);
+            };
+            draw.run();
+            if(ips.size()>1)btn(box,"切换网络地址",false,v->{index[0]=(index[0]+1)%ips.size();draw.run();});
+            prompt=new AlertDialog.Builder(this,android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle("局域屏连接码").setView(box).setNegativeButton("关闭",(d,w)->page()).setOnCancelListener(d->page()).show();
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            ui.postDelayed(()->{if(id==cycle&&expires>0){page();Toast.makeText(this,"连接码已过期",Toast.LENGTH_SHORT).show();}},120000);
+        }catch(Exception e){busy=false;Toast.makeText(this,"找不到局域网地址，请连接 Wi-Fi",Toast.LENGTH_LONG).show();}
     }
     void scan(int id){
         new Thread(()->{
             try{
                 String last="";
+                String self=deviceId;
                 while(id==cycle){
-                    var found=AdbDiscovery.discoverAll(getApplicationContext(),Lan.TYPE,null,2600,false);
+                    var found=AdbDiscovery.discoverAll(getApplicationContext(),Lan.TYPE,null,2300,false,self);
                     String key=found.toString();
                     if(!last.equals(key)){
                         last=key;later(id,()->{
-                            devices.removeAllViews();
-                            state.setText(found.isEmpty()?"还没有发现设备，正在继续查找…":"选择设备，核对两端显示的字符");
-                            for(var e:found)btn(devices,e.serviceName+"    →",true,v->connect(e));
+                            if(busy)return;
+                            devices.removeAllViews();int count=0;
+                            for(var e:found){
+                                String name=e.serviceName;
+                                if(name==null||!Invite.local(e.host)||e.port<1024)continue;
+                                if(name.startsWith("R-"+deviceId+"-")&&name.matches("R-[0-9a-f]{12}-[SC]-[0-9a-f]{32}")){
+                                    String[] parts=name.split("-");
+                                    boolean send=parts[2].equals("C");
+                                    Invite target=new Invite(e.host,e.port,parts[3],null);
+                                    text(devices,"对方请求反向连接",15,INK,true);
+                                    btn(devices,send?"连接并共享本机":"连接并查看对方",true,v->connect(target,send));
+                                    count++;continue;
+                                }
+                                if(!name.matches("[0-9a-f]{12} .+")||name.startsWith(deviceId+" "))continue;
+                                String targetId=name.substring(0,12);
+                                text(devices,name.substring(13)+"  ·  "+targetId.substring(0,4),16,INK,true);
+                                LinearLayout buttons=row(devices,true);
+                                Invite q=new Invite(e.host,e.port,"",null);
+                                btn(buttons,"控制对方",false,v->{preference=targetId;connect(q,false);});
+                                btn(buttons,"共享给对方",true,v->{preference=targetId;connect(q,true);});
+                                count++;
+                            }
+                            state.setText(count==0?"正在查找，找不到时可扫码直连":"连接前请核对两端字符");
                         });
                     }
-                    Thread.sleep(400);
+                    Thread.sleep(350);
                 }
-            }catch(Exception e){later(id,()->state.setText("未能搜索，请检查 Wi-Fi 后重试"));}
+            }catch(Exception e){later(id,()->state.setText("搜索失败，可尝试扫码直连"));}
         },"lan-discovery").start();
     }
-    void connect(AdbDiscovery.Endpoint e){
-        reset();int id=cycle;devices.removeAllViews();state.setText("正在建立加密连接…");
+    void connect(Invite q,boolean send){
+        if(busy)return;
+        busy=true;requestedShare=send;int id=cycle;
+        devices.removeAllViews();state.setText("正在建立加密连接…");
+        btn(devices,"取消连接",false,v->page());
         new Thread(()->{
+            SSLSocket s=null;
             try{
-                SSLSocket s=Lan.client();
-                if(id!=cycle){s.close();return;}
-                ui.post(()->{if(id==cycle)socket=s;else close(s);});
-                s.connect(new InetSocketAddress(e.host,e.port),6000);
-                Lan lan=new Lan(s);lan.hello(false);
+                s=Lan.client();SSLSocket active=s;
+                ui.post(()->{if(id==cycle)socket=active;else close(active);});
+                s.connect(new InetSocketAddress(q.host,q.port),4500);
+                Lan link=new Lan(s);link.hello(false,send,q.token,q.pin);
+                ui.post(()->connected(id,link,send,false));
+            }catch(Exception ex){
+                close(s);
                 later(id,()->{
-                    state.setText("请在另一台手机确认核对码一致");
-                    TextView code=text(devices,lan.code,31,INK,true);code.setGravity(Gravity.CENTER);
-                    btn(devices,"取消请求",false,v->page());
+                    if(!preference.isEmpty()&&listener!=null){
+                        unregister();secret=Invite.random(16);expires=SystemClock.elapsedRealtime()+45000;
+                        state.setText("直连失败，已请求反向连接。请在另一台手机点「连接并"+(send?"查看对方":"共享本机")+"」。");
+                        advertise(id,"R-"+preference+"-"+(send?"S":"C")+"-"+secret);
+                        ui.postDelayed(()->{if(id==cycle&&expires>0)page();},45000);
+                    }else state.setText("未能连接，请检查网络并重新扫码");
                 });
-                boolean control=lan.in.readBoolean();s.setSoTimeout(15000);
-                later(id,()->{viewer=new Viewer(this,lan,control,id);viewer.show();});
-            }catch(Exception x){later(id,()->{close(socket);devices.removeAllViews();state.setText("请求被拒绝或连接中断，请重新查找");});}
+            }
         },"lan-connect").start();
+    }
+    void connected(int id,Lan link,boolean send,boolean received){
+        if(id!=cycle||!visible||incoming!=null||viewer!=null){close(link);return;}
+        busy=true;expires=0;secret="";
+        unpublish();if(prompt!=null)prompt.dismiss();
+        socket=link;incoming=link;
+        if(send){
+            devices.removeAllViews();
+            state.setText("等待对方接收，请核对字符");
+            text(devices,link.code,30,INK,true).setGravity(Gravity.CENTER);
+            btn(devices,"取消共享",false,v->page());
+            new Thread(()->{
+                try{
+                    if(link.in.readUnsignedByte()!=Lan.ACCEPT)throw new IOException();
+                    later(id,()->{if(visible)ask(link);else page();});
+                }catch(Exception e){later(id,()->{page();state.setText("对方已拒绝或连接已断开");});}
+            },"lan-consent").start();
+            return;
+        }
+        devices.removeAllViews();state.setText("请在共享手机上核对字符并授权");
+        text(devices,link.code,30,INK,true).setGravity(Gravity.CENTER);
+        btn(devices,"取消请求",false,v->page());
+        Runnable watch=()->new Thread(()->{
+            try{
+                link.out.writeByte(Lan.ACCEPT);link.out.flush();
+                boolean control=link.in.readBoolean();link.socket.setSoTimeout(15000);
+                later(id,()->{viewer=new Viewer(this,link,control,id);viewer.show();});
+            }catch(Exception e){later(id,()->{page();state.setText("对方未同意或连接已断开");});}
+        },"lan-view").start();
+        if(received){
+            prompt=new AlertDialog.Builder(this,android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle(link.peer+" 想共享屏幕").setMessage("请核对双方字符\n\n"+link.code)
+                .setNegativeButton("拒绝",(d,w)->page()).setOnCancelListener(d->page())
+                .setPositiveButton("接收画面",(d,w)->watch.run()).show();
+            ui.postDelayed(()->{if(id==cycle&&viewer==null)page();},90000);
+        }else watch.run();
+    }
+    void advertise(int id,String name){
+        NsdServiceInfo info=new NsdServiceInfo();info.setServiceType(Lan.TYPE);
+        info.setServiceName(name);info.setPort(port);
+        reg=new NsdManager.RegistrationListener(){
+            public void onServiceRegistered(NsdServiceInfo i){}
+            public void onRegistrationFailed(NsdServiceInfo i,int e){later(id,()->state.setText("设备广播失败，可使用连接码"));}
+            public void onServiceUnregistered(NsdServiceInfo i){}
+            public void onUnregistrationFailed(NsdServiceInfo i,int e){}
+        };
+        try{getSystemService(NsdManager.class).registerService(info,1,reg);}
+        catch(Exception e){state.setText("请检查局域网权限并重试");}
     }
     void serve(int id){
         new Thread(()->{
             try{
-                SSLServerSocket server=Lan.listen();
-                if(id!=cycle){server.close();return;}
-                later(id,()->{
-                    listener=server;
-                    NsdServiceInfo info=new NsdServiceInfo();info.setServiceType(Lan.TYPE);
-                    info.setServiceName(Lan.model()+" · "+(1000+new java.security.SecureRandom().nextInt(9000)));
-                    info.setPort(server.getLocalPort());
-                    reg=new NsdManager.RegistrationListener(){
-                        public void onServiceRegistered(NsdServiceInfo i){later(id,()->state.setText("等待连接\n"+i.getServiceName()));}
-                        public void onRegistrationFailed(NsdServiceInfo i,int e){later(id,()->state.setText("发布失败，请连接 Wi-Fi 后再点共享屏幕"));}
-                        public void onServiceUnregistered(NsdServiceInfo i){}
-                        public void onUnregistrationFailed(NsdServiceInfo i,int e){}
-                    };
-                    try{getSystemService(NsdManager.class).registerService(info,1,reg);}
-                    catch(Exception e){state.setText("请检查局域网权限并重试");}
+                String[] fingerprint=new String[1];
+                SSLServerSocket server=Lan.listen(fingerprint);
+                ui.post(()->{
+                    if(id!=cycle||incoming!=null){close(server);return;}
+                    listener=server;pin=fingerprint[0];port=server.getLocalPort();
+                    String model=Lan.model();
+                    advertise(id,deviceId+" "+model.substring(0,Math.min(16,model.length())));
+                    scan(id);
                 });
-                server.setSoTimeout(2000);
-                while(id==cycle){
+                server.setSoTimeout(1500);
+                while(id==cycle&&!server.isClosed()){
                     SSLSocket peer;
                     try{peer=(SSLSocket)server.accept();}catch(SocketTimeoutException retry){continue;}
                     try{
-                        Lan link=new Lan(peer);link.hello(true);
+                        String ticket=secret;
+                        Lan link=new Lan(peer);link.hello(true,false,ticket,null);
                         ui.post(()->{
-                            if(id!=cycle||!visible){close(link);return;}
-                            unpublish();incoming=link;socket=link;ask(link);
-                        });return;
+                            if(id!=cycle||scanned!=null||!ticket.equals(secret)||busy&&ticket.isEmpty()||
+                                    !preference.isEmpty()&&link.offer==requestedShare||
+                                    expires>0&&SystemClock.elapsedRealtime()>=expires){close(link);return;}
+                            connected(id,link,!link.offer,true);
+                        });
                     }catch(Exception e){peer.close();}
                 }
                 server.close();
-            }catch(Exception e){Log.e(e,"share");later(id,()->state.setText("无法建立共享，请点上方共享屏幕重试"));}
+            }catch(Exception e){later(id,()->{if(!busy)state.setText("无法建立服务，请检查 Wi-Fi");});}
         },"lan-listen").start();
     }
     void ask(Lan link){
         AlertDialog.Builder b=new AlertDialog.Builder(this,android.R.style.Theme_Material_Light_Dialog_Alert)
-            .setTitle("来自 "+link.peer+" 的请求")
+            .setTitle("共享本机屏幕给 "+link.peer+"？")
             .setMessage("请核对两台手机上的字符\n\n"+link.code+"\n\n仅在字符相同且信任对方时允许。共享期间对方能看到整个屏幕。")
             .setNegativeButton("拒绝",(d,w)->page()).setOnCancelListener(d->page())
             .setPositiveButton("仅观看",(d,w)->grant(false));
@@ -219,7 +338,7 @@ public final class Home extends Activity {
         startActivityForResult(i,70);
     }
     protected void onActivityResult(int req,int result,Intent grant){
-        super.onActivityResult(req,result,grant);if(req!=70)return;asking=false;
+        super.onActivityResult(req,result,grant);if(req==72){if(result==RESULT_OK&&grant!=null)scanned=Invite.parse(grant.getStringExtra("invite"));return;}if(req!=70)return;asking=false;
         if(result!=RESULT_OK||grant==null||incoming==null){reset();return;}
         ShareService.pending.set(incoming);incoming=null;socket=null;
         try{startForegroundService(new Intent(this,ShareService.class).putExtra("grant",grant).putExtra("touch",allowTouch));}

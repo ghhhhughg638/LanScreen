@@ -98,7 +98,7 @@ public final class AdbDiscovery {
             String serviceType,
             String preferredHost,
             long timeoutMs,
-            boolean stopOnFirst) throws InterruptedException {
+            boolean stopOnFirst, String... self) throws InterruptedException {
         if (timeoutMs <= 0) return Collections.emptyList();
         Context app = ctx.getApplicationContext();
         NsdManager nsd = (NsdManager) app.getSystemService(Context.NSD_SERVICE);
@@ -139,7 +139,9 @@ public final class AdbDiscovery {
             @Override
             public void onServiceFound(NsdServiceInfo info) {
                 String name = info.getServiceName();
-                Log.i("adb discovery found: %s type=%s", name, serviceType);
+                if(self.length>0 && (name==null || name.startsWith(self[0]+" ") ||
+                        (name.startsWith("R-")&&!name.startsWith("R-"+self[0]+"-"))))return;
+                if(self.length==0)Log.i("adb discovery found: %s type=%s", name, serviceType);
                 try {
                     nsd.resolveService(info, new NsdManager.ResolveListener() {
                         @Override
@@ -160,7 +162,7 @@ public final class AdbDiscovery {
                             }
                             String key = ep.host + "|" + ep.port;
                             found.put(key, ep);
-                            Log.i("adb discovery resolved %s", ep);
+                            if(self.length==0)Log.i("adb discovery resolved %s", ep);
                             if (stopOnFirst) done.countDown();
                         }
                     });
