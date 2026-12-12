@@ -92,16 +92,25 @@ public final class ShareService extends Service {
     }
     void capture(){
         try{
+            StreamOptions opt=new StreamOptions(this);
+            boolean adaptive=opt.enabled("adaptive");
+            lan.socket.setSendBufferSize(65536);
             DataOutputStream out=lan.out;
             out.writeBoolean(touch);out.flush();
             while(running){
                 DisplayMetrics dm=metrics();
-                double ratio=Math.min(1,1280.0/Math.max(dm.widthPixels,dm.heightPixels));
+                double ratio=Math.min(1,(double)opt.edge/Math.max(dm.widthPixels,dm.heightPixels));
                 int w=Math.max(16,((int)(dm.widthPixels*ratio)/16)*16);
                 int h=Math.max(16,((int)(dm.heightPixels*ratio)/16)*16);
                 MediaFormat f=MediaFormat.createVideoFormat("video/avc",w,h);
                 f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-                f.setInteger(MediaFormat.KEY_BIT_RATE,3500000);f.setInteger(MediaFormat.KEY_FRAME_RATE,30);
+                f.setInteger(MediaFormat.KEY_BIT_RATE,opt.kbps*1000);f.setInteger(MediaFormat.KEY_FRAME_RATE,opt.fps);
+                if(Build.VERSION.SDK_INT>=29){
+                    f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,opt.fps);
+                    f.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);
+                }
+                int bitrate=opt.kbps;
+                long adjust=SystemClock.elapsedRealtime();
                 f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1);
                 f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,500000);
                 MediaCodec codec=MediaCodec.createEncoderByType("video/avc");Surface surface=null;
@@ -130,6 +139,7 @@ public final class ShareService extends Service {
                         if(idx<0)continue;
                         try{
                             if(info.size==0)continue;
+                            long start=SystemClock.elapsedRealtime();
                             ByteBuffer buf=codec.getOutputBuffer(idx);
                             out.writeByte(Lan.VIDEO);out.writeInt(info.flags);out.writeLong(info.presentationTimeUs);
                             out.writeInt(info.size);
@@ -137,6 +147,22 @@ public final class ShareService extends Service {
                                 int size=Math.min(buf.remaining(),block.length);buf.get(block,0,size);out.write(block,0,size);
                             }
                             out.flush();
+                            long now=SystemClock.elapsedRealtime();
+                            if(adaptive){
+                                int next=bitrate;
+                                if(now-start>80){
+                                    if(now-adjust>600){next=Math.max(600,bitrate*3/4);adjust=now;}
+                                }else if(now-adjust>4000){
+                                    next=Math.min(opt.kbps,bitrate+Math.max(150,bitrate/8));
+                                    adjust=now;
+                                }
+                                if(next!=bitrate){
+                                    Bundle params=new Bundle();
+                                    params.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,next*1000);
+                                    try{codec.setParameters(params);bitrate=next;}
+                                    catch(RuntimeException unsupported){adaptive=false;}
+                                }
+                            }
                         }finally{codec.releaseOutputBuffer(idx,false);}
                     }
                 }finally{

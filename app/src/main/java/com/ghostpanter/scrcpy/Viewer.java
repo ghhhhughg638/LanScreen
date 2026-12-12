@@ -15,22 +15,66 @@ final class Viewer {
     long downEvent,downClock;
     final float[] coords=new float[128];
     Viewer(Home h,Lan l,boolean c,int token){home=h;link=l;control=c;id=token;}
+    boolean full,low;
+    TextView info;
+    LinearLayout bar;
+    volatile long bytes,frames;
+    long lastBytes,lastFrames,lastTime;
+    int originalFlags;
+    void fullscreen(boolean on){
+        full=on;
+        info.setVisibility(on?View.GONE:View.VISIBLE);
+        bar.setVisibility(on?View.GONE:View.VISIBLE);
+        Window win=home.getWindow();
+        if(android.os.Build.VERSION.SDK_INT>=30&&win.getInsetsController()!=null){
+            WindowInsetsController c=win.getInsetsController();
+            if(on){
+                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                c.hide(WindowInsets.Type.systemBars());
+            }else{
+                c.show(WindowInsets.Type.systemBars());
+                c.setSystemBarsBehavior(1);
+            }
+        }else win.getDecorView().setSystemUiVisibility(on?View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION:originalFlags);
+    }
+    void stats(){
+        if(done)return;
+        long now=android.os.SystemClock.elapsedRealtime(),b=bytes,f=frames;
+        if(lastTime!=0&&now>lastTime){
+            double seconds=(now-lastTime)/1000.0;
+            info.setText(String.format(java.util.Locale.ROOT,"%s  ·  %d×%d  ·  %.0f FPS  ·  %.2f MB/s",control?"可操作":"仅观看",width,height,(f-lastFrames)/seconds,(b-lastBytes)/seconds/1000000));
+        }
+        lastTime=now;lastBytes=b;lastFrames=f;
+        home.ui.postDelayed(this::stats,1000);
+    }
     void show(){
+        StreamOptions opt=new StreamOptions(home);
+        low=opt.enabled("low");
+        originalFlags=home.getWindow().getDecorView().getSystemUiVisibility();
         LinearLayout root=new LinearLayout(home);root.setOrientation(1);root.setBackgroundColor(Home.PAPER);
         home.setContentView(root);home.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(android.os.Build.VERSION.SDK_INT>=30)Ui.padForInsets(root,WindowInsets.Type.systemBars());
-        TextView info=home.text(root,link.peer+(control?"   ·   触摸协助":"   ·   仅观看"),14,Home.INK,true);
+        info=home.text(root,link.peer+(control?"   ·   触摸协助":"   ·   仅观看"),14,Home.INK,true);
         info.setGravity(Gravity.CENTER);
         stage=new FrameLayout(home);stage.setBackgroundColor(0xff0a1013);
         root.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
         surface=new SurfaceView(home);stage.addView(surface,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
         stage.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->fit());
-        LinearLayout bar=home.row(root,true);
+        bar=home.row(root,true);
         if(control){
             home.btn(bar,"返回",false,v->send(Lan.BACK,null,0));
             home.btn(bar,"主页",false,v->send(Lan.HOME,null,0));
-            surface.setOnTouchListener(this::touch);
+
         }
+        surface.setOnTouchListener((v,e)->{
+            if(e.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN){
+                used=-1;if(full)fullscreen(false);return true;
+            }
+            return !control||touch(v,e);
+        });
+        home.btn(bar,"全屏",false,v->fullscreen(true));
+        if(opt.enabled("stats"))stats();
+        if(opt.enabled("fullscreen"))fullscreen(true);
         home.btn(bar,"断开",true,v->home.page());
         tx.scheduleAtFixedRate(()->write(Lan.PING,0,null,0),0,3,TimeUnit.SECONDS);
         surface.getHolder().addCallback(new SurfaceHolder.Callback(){
@@ -76,19 +120,24 @@ final class Viewer {
         MediaCodec codec=null;
         try{
             DataInputStream in=link.in;
-            MediaCodec.BufferInfo meta=new MediaCodec.BufferInfo();
+
             byte[] packet=new byte[65536];
             while(!done){
                 int op=in.readUnsignedByte();
-                if(op==Lan.PING){if(codec!=null)drain(codec,meta);continue;}
+                if(op==Lan.PING){continue;}
                 if(op==Lan.FORMAT){
                     int token=in.readInt(),w=in.readInt(),h=in.readInt();
                     if(w<16||h<16||w>1920||h>1920)break;
-                    if(codec!=null)codec.release();
+                    if(codec!=null)stopDecoder(codec);
                     codec=MediaCodec.createDecoderByType("video/avc");
                     MediaFormat format=MediaFormat.createVideoFormat("video/avc",w,h);
                     format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,2097152);
+                    if(low&&android.os.Build.VERSION.SDK_INT>=30&&codec.getCodecInfo().getCapabilitiesForType("video/avc").isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency))
+                        format.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
                     codec.configure(format,sink,null,0);codec.start();
+                    MediaCodec current=codec;
+                    output=new Thread(()->render(current),"lan-render");
+                    output.start();
                     home.later(id,()->{width=w;height=h;used=-1;epoch=token;fit();});continue;
                 }
                 if(op!=Lan.VIDEO||codec==null)break;
@@ -97,25 +146,48 @@ final class Viewer {
                 if(length>packet.length)packet=new byte[length];in.readFully(packet,0,length);
                 int idx;
                 while((idx=codec.dequeueInputBuffer(10000))<0){
-                    if(done)return;drain(codec,meta);
+                    if(done||!output.isAlive())return;
                 }
                 codec.getInputBuffer(idx).put(packet,0,length);
                 codec.queueInputBuffer(idx,0,length,stamp,flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG);
-                drain(codec,meta);
+                bytes+=length;
             }
         }catch(Exception e){if(!done)Log.e(e,"decoder");}
         finally{
-            if(codec!=null)codec.release();
+            if(codec!=null)stopDecoder(codec);
             home.later(id,()->{Toast.makeText(home,"共享已结束",Toast.LENGTH_SHORT).show();home.page();});
         }
     }
-    void drain(MediaCodec codec,MediaCodec.BufferInfo meta){
-        while(true){
-            int i=codec.dequeueOutputBuffer(meta,4000);
-            if(i==MediaCodec.INFO_TRY_AGAIN_LATER)return;
-            if(i>=0)codec.releaseOutputBuffer(i,true);
+    Thread output;
+    void stopDecoder(MediaCodec codec){
+        if(output!=null){
+            output.interrupt();
+            try{output.join();}catch(InterruptedException e){Thread.currentThread().interrupt();}
+            output=null;
         }
+        codec.release();
     }
-    void dispose(){done=true;tx.shutdownNow();home.close(link);}
+    void render(MediaCodec codec){
+        MediaCodec.BufferInfo meta=new MediaCodec.BufferInfo();
+        try{
+            while(!done&&!Thread.currentThread().isInterrupted()){
+                int i=codec.dequeueOutputBuffer(meta,10000);
+                if(i<0)continue;
+                if(low){
+                    int newer;
+                    while((newer=codec.dequeueOutputBuffer(meta,0))>=0){
+                        codec.releaseOutputBuffer(i,false);
+                        i=newer;
+                    }
+                }
+                codec.releaseOutputBuffer(i,true);
+                frames++;
+            }
+        }catch(RuntimeException e){if(!done)home.close(link);}
+    }
+    void dispose(){
+        if(done)return;
+        if(full)fullscreen(false);
+        done=true;tx.shutdownNow();home.close(link);
+    }
 }
-

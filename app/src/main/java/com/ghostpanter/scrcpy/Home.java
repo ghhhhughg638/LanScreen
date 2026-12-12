@@ -62,6 +62,8 @@ public final class Home extends Activity {
     }
     protected void onDestroy(){reset();super.onDestroy();}
     public void onBackPressed(){
+        if(viewer!=null&&viewer.full){viewer.fullscreen(false);return;}
+        if(inSettings){inSettings=false;page();return;}
         if(busy||viewer!=null||incoming!=null){page();return;}
         super.onBackPressed();
     }
@@ -79,13 +81,26 @@ public final class Home extends Activity {
         if(viewer!=null){viewer.dispose();viewer=null;}
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
+    boolean inSettings;
+    void small(LinearLayout parent,String label,View.OnClickListener listener){
+        TextView v=btn(parent,label,false,listener);
+        v.setLayoutParams(new LinearLayout.LayoutParams(dp(84),dp(48)));
+    }
+    void settings(){inSettings=true;page();}
     void page(){
         reset();int id=cycle;
         ScrollView sc=new ScrollView(this);sc.setBackgroundColor(PAPER);sc.setFillViewport(true);
         sc.setPadding(dp(20),dp(18),dp(20),dp(22));setContentView(sc);
         if(Build.VERSION.SDK_INT>=30)Ui.padForInsets(sc,WindowInsets.Type.systemBars());
         root=new LinearLayout(this);root.setOrientation(1);sc.addView(root,-1,-2);
-        text(root,"局域屏   /   LanScreen",23,INK,true);
+        if(inSettings&&ShareService.active==null&&ShareService.pending.get()==null){
+            new StreamOptions(this).show(this);return;
+        }
+        inSettings=false;
+        LinearLayout title=row(root,true);
+        text(title,"局域屏",27,INK,true);
+        if(ShareService.active==null&&ShareService.pending.get()==null)
+            small(title,"⚙  设置",v->{if(!busy)settings();});
         deviceId=Invite.random(6);text(root,"本机   ·   "+Lan.model()+"   ·   "+deviceId.substring(0,4),14,MUTED,false);
         if(ShareService.active!=null||ShareService.pending.get()!=null){
             LinearLayout l=card();text(l,"正在共享本机屏幕",21,INK,true);
@@ -111,14 +126,7 @@ public final class Home extends Activity {
         LinearLayout actions=row(root,true);
         btn(actions,"出示连接码",false,v->showCode());
         btn(actions,"扫一扫",true,v->scanCode());
-        LinearLayout permission=card();
-        text(permission,"触摸协助   ·   "+(RemoteTouch.active==null?"未开启":"已开启"),17,INK,true);
-        text(permission,"只看屏幕无需开启。需要对方操作时，在共享手机上开启服务，每次连接单独确认。",14,MUTED,false);
-        btn(permission,"无障碍设置",false,v->startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)));
-        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)
-            btn(permission,"允许通知，方便随时停止",false,v->requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},10));
-        btn(root,"专业模式  ·  ADB 扫码",false,v->startActivity(new Intent(this,QrPair.class)));
-        text(root,"开源许可    ·    v1.3.0",13,MUTED,false).setOnClickListener(v->startActivity(new Intent(this,Licenses.class)));
+        text(root,RemoteTouch.active==null?"仅观看无需开启触摸协助。要让对方操作本机，请在设置中开启触摸协助。":"触摸协助已开启，每次连接仍需确认。",14,MUTED,false);
         serve(id);
         if(scanned!=null){
             Invite q=scanned;scanned=null;
