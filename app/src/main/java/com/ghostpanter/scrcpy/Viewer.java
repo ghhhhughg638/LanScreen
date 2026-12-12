@@ -19,6 +19,7 @@ final class Viewer {
     TextView info;
     LinearLayout bar;
     volatile long bytes,frames;
+    volatile boolean rtcVideo;
     long lastBytes,lastFrames,lastTime;
     int originalFlags;
     void fullscreen(boolean on){
@@ -42,7 +43,7 @@ final class Viewer {
         long now=android.os.SystemClock.elapsedRealtime(),b=bytes,f=frames;
         if(lastTime!=0&&now>lastTime){
             double seconds=(now-lastTime)/1000.0;
-            info.setText(String.format(java.util.Locale.ROOT,"%s  ·  %d×%d  ·  %.0f FPS  ·  %.2f MB/s",control?"可操作":"仅观看",width,height,(f-lastFrames)/seconds,(b-lastBytes)/seconds/1000000));
+            info.setText((rtcVideo?"WebRTC  ·  ":"TCP  ·  ")+String.format(java.util.Locale.ROOT,"%s  ·  %d×%d  ·  %.0f FPS  ·  %.2f MB/s",control?"可操作":"仅观看",width,height,(f-lastFrames)/seconds,(b-lastBytes)/seconds/1000000));
         }
         lastTime=now;lastBytes=b;lastFrames=f;
         home.ui.postDelayed(this::stats,1000);
@@ -147,8 +148,54 @@ final class Viewer {
     }
     final ArrayBlockingQueue<Packet> queue=new ArrayBlockingQueue<>(8);
     Thread decoder;
+    volatile boolean firstFrame;
+    volatile int rtcWidth,rtcHeight;
+    void signal(int op,String answer){
+        if(done)return;
+        tx.execute(()->{
+            try{
+                link.out.writeByte(op);
+                if(answer!=null)link.out.writeUTF(answer);
+                link.out.flush();
+            }catch(IOException e){home.close(link);}
+        });
+    }
+    void startRtc(Rtc rtc,Surface sink,int token,String offer)throws Exception{
+        rtc.open(home);
+        rtc.view(sink,frame->{
+            if(done||rtc.closed)return;
+            int w=frame.getRotatedWidth(),h=frame.getRotatedHeight();
+            if(w!=rtcWidth||h!=rtcHeight){
+                rtcWidth=w;rtcHeight=h;
+                home.later(id,()->{if(!rtc.closed){lift();epoch=token;width=w;height=h;fit();}});
+            }
+            frames++;
+            if(!firstFrame){
+                firstFrame=true;rtcVideo=true;signal(Lan.READY,null);
+            }
+        });
+        rtc.remote(offer,true,link.socket.getInetAddress().getHostAddress());
+        signal(Lan.ANSWER,rtc.describe(false));
+        home.later(id,()->monitor(rtc));
+    }
+    void monitor(Rtc rtc){
+        if(done||rtc.closed)return;
+        if(rtc.unhealthy()){signal(Lan.FALLBACK,null);return;}
+        synchronized(rtc){
+            if(rtc.closed)return;
+            rtc.pc.getStats(report->{
+                for(org.webrtc.RTCStats st:report.getStatsMap().values()){
+                    if(!"inbound-rtp".equals(st.getType()))continue;
+                    Object n=st.getMembers().get("bytesReceived");
+                    if(n instanceof Number&&!rtc.closed)bytes=((Number)n).longValue();
+                }
+            });
+        }
+        home.ui.postDelayed(()->monitor(rtc),1000);
+    }
     void receive(Surface sink){
         decoder=new Thread(()->decode(sink),"lan-decode");decoder.start();
+        Rtc rtc=null;
         Packet format=null,config=null;
         boolean skip=false;
         try{
@@ -156,8 +203,19 @@ final class Viewer {
             while(!done){
                 int op=in.readUnsignedByte();
                 if(op==Lan.PING)continue;
+                if(op==Lan.RTC&&link.rtc&&format==null&&rtc==null){
+                    int token=in.readInt();String offer=in.readUTF();
+                    try{
+                        rtc=new Rtc();startRtc(rtc,sink,token,offer);
+                    }catch(Exception|LinkageError e){
+                        if(rtc!=null)rtc.close();
+                        signal(Lan.FALLBACK,null);
+                    }
+                    continue;
+                }
                 Packet p=new Packet();
                 if(op==Lan.FORMAT){
+                    if(rtc!=null){rtc.close();rtc=null;rtcVideo=false;}
                     p.token=in.readInt();p.w=in.readInt();p.h=in.readInt();
                     if(p.w<16||p.h<16||p.w>1920||p.h>1920)break;
                     queue.clear();format=p;config=null;skip=false;queue.add(p);continue;
@@ -184,7 +242,7 @@ final class Viewer {
                 queue.add(p);
             }
         }catch(Exception e){if(!done)Log.e(e,"receive");}
-        finally{decoder.interrupt();home.close(link);}
+        finally{decoder.interrupt();home.close(link);if(rtc!=null)rtc.close();}
     }
     void decode(Surface sink){
         MediaCodec codec=null;

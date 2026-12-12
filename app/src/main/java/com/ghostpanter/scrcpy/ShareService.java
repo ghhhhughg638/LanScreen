@@ -20,7 +20,8 @@ public final class ShareService extends Service {
     final Handler main=new Handler(Looper.getMainLooper());
     volatile boolean running;
     volatile int epoch=Lan.LIVE;
-    volatile boolean sync;
+    volatile boolean sync,rtcReady,rtcStop;
+    volatile String answer;
     void lift(){RemoteTouch r=RemoteTouch.active;if(r!=null)r.finishStroke();}
     Lan lan;
     MediaProjection projection;
@@ -69,6 +70,9 @@ public final class ShareService extends Service {
                 int op=lan.in.readUnsignedByte();
                 if(op==Lan.PING)continue;
                 if(op==Lan.END)break;
+                if(op==Lan.ANSWER&&lan.rtc){answer=lan.in.readUTF();continue;}
+                if(op==Lan.READY&&lan.rtc){rtcReady=true;continue;}
+                if(op==Lan.FALLBACK&&lan.rtc){rtcStop=true;continue;}
                 if(op==Lan.SYNC){if(lan.in.readInt()==epoch)sync=true;continue;}
                 if(op>=Lan.DOWN&&op<=Lan.UP&&touch){
                     int gen=lan.in.readInt();
@@ -102,6 +106,48 @@ public final class ShareService extends Service {
         DisplayMetrics dm=new DisplayMetrics();
         getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(dm);return dm;
     }
+    void rtcCapture(StreamOptions opt,Lan session)throws Exception{
+        DataOutputStream out=session.out;
+        try(Rtc rtc=new Rtc()){
+            try{
+                rtc.open(this);
+                DisplayMetrics dm=metrics();
+                int w=0,h=0;
+                long ping=0,deadline=0;
+                boolean answered=false;
+                while(running&&!rtcStop&&!rtc.unhealthy()){
+                    dm=metrics();
+                    double scale=Math.min(1.0,(double)opt.edge/Math.max(dm.widthPixels,dm.heightPixels));
+                    int nw=Math.max(16,(int)(dm.widthPixels*scale)/16*16);
+                    int nh=Math.max(16,(int)(dm.heightPixels*scale)/16*16);
+                    if(nw!=w||nh!=h){
+                        if(w!=0){
+                            rtc.resize(nw,nh,opt.fps);
+                            synchronized(this){if(!running)return;display.resize(nw,nh,dm.densityDpi);}
+                        }else{
+                            Surface surface=rtc.share(nw,nh,opt.fps,opt.kbps);
+                            synchronized(this){
+                                if(!running)return;
+                                display=projection.createVirtualDisplay("LanScreen",nw,nh,dm.densityDpi,
+                                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,surface,null,main);
+                            }
+                            String offer=rtc.describe(true);
+                            out.writeByte(Lan.RTC);out.writeInt(++epoch);out.writeUTF(offer);out.flush();
+                            deadline=SystemClock.elapsedRealtime()+8500;
+                        }
+                        w=nw;h=nh;
+                    }
+                    if(!answered&&answer!=null){
+                        rtc.remote(answer,false,session.socket.getInetAddress().getHostAddress());answered=true;
+                    }
+                    long now=SystemClock.elapsedRealtime();
+                    if(!rtcReady&&now>deadline)break;
+                    if(now>ping){out.writeByte(Lan.PING);out.flush();ping=now+2000;}
+                    Thread.sleep(80);
+                }
+            }finally{synchronized(this){if(display!=null)display.setSurface(null);}}
+        }
+    }
     void capture(){
         try{
             StreamOptions opt=new StreamOptions(this);
@@ -110,6 +156,10 @@ public final class ShareService extends Service {
             lan.socket.setSendBufferSize(65536);
             DataOutputStream out=lan.out;
             out.writeBoolean(touch);out.flush();
+            if(lan.rtc){
+                try{rtcCapture(opt,lan);}
+                catch(Exception|LinkageError e){if(running)Log.e(e,"WebRTC fallback");}
+            }
             while(running){
                 DisplayMetrics dm=metrics();
                 double ratio=Math.min(1,(double)opt.edge/Math.max(dm.widthPixels,dm.heightPixels));

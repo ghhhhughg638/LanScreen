@@ -235,7 +235,7 @@ public final class Home extends Activity {
                 s=Lan.client();SSLSocket active=s;
                 ui.post(()->{if(id==cycle)socket=active;else close(active);});
                 s.connect(new InetSocketAddress(q.host,q.port),4500);
-                Lan link=new Lan(s);link.hello(false,send,q.token,q.pin);
+                Lan link=new Lan(s);link.rtc=new StreamOptions(this).enabled("rtc");link.hello(false,send,q.token,q.pin);
                 ui.post(()->connected(id,link,send,false));
             }catch(Exception ex){
                 close(s);
@@ -316,7 +316,7 @@ public final class Home extends Activity {
                     try{peer=(SSLSocket)server.accept();}catch(SocketTimeoutException retry){continue;}
                     try{
                         String ticket=secret;
-                        Lan link=new Lan(peer);link.hello(true,false,ticket,null);
+                        Lan link=new Lan(peer);link.rtc=new StreamOptions(this).enabled("rtc");link.hello(true,false,ticket,null);
                         ui.post(()->{
                             if(id!=cycle||scanned!=null||!ticket.equals(secret)||busy&&ticket.isEmpty()||
                                     !preference.isEmpty()&&link.offer==requestedShare||

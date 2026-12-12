@@ -41,9 +41,12 @@ final class StreamOptions {
         LinearLayout title=h.row(h.root,true);
         h.text(title,"设置",25,Home.INK,true);
         h.small(title,"完成",v->{h.inSettings=false;h.page();});
+        LinearLayout network=h.card();
+        h.text(network,"传输方式",19,Home.INK,true);
+        toggle(h,network,"rtc","优先使用 WebRTC","两端开启后优先使用局域网 UDP 视频。连接失败自动改用 TCP。触控始终通过加密连接发送。");
         LinearLayout send=h.card();
         h.text(send,"共享画质",19,Home.INK,true);
-        h.text(send,"在被控手机上设置，下次共享生效。",14,Home.MUTED,false);
+        h.text(send,"下次共享生效。WebRTC 自动调整码率，以下限帧开关和码率开关仅用于 TCP。",14,Home.MUTED,false);
         String[] choices=names.clone();choices[4]+="\n分别设置分辨率、帧率和码率";
         for(int i=0;i<profiles.length;i++){
             int[] p=profiles[i];choices[i]+="\n"+describe(p[0],p[1],p[2]);
@@ -65,14 +68,14 @@ final class StreamOptions {
         h.text(receive,"观看与控制",19,Home.INK,true);
         toggle(h,receive,"fullscreen","连接后自动全屏","双指轻触画面或按系统返回键退出全屏。");
         toggle(h,receive,"stats","显示帧率与接收速度",null);
-        toggle(h,receive,"low","低延迟播放","优先显示最新解码画面。兼容性异常时可关闭。");
+        toggle(h,receive,"low","低延迟播放","TCP 模式优先显示最新解码画面。兼容性异常时可关闭。");
         LinearLayout tools=h.card();
         h.text(tools,"权限与工具",19,Home.INK,true);
         h.btn(tools,"触摸协助   ·   "+(RemoteTouch.active==null?"未开启":"已开启"),false,v->h.startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         if(Build.VERSION.SDK_INT>=33&&h.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)
             h.btn(tools,"允许通知，方便随时停止",false,v->h.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},10));
         h.btn(tools,"专业模式  ·  ADB 扫码",false,v->h.startActivity(new Intent(h,QrPair.class)));
-        h.btn(tools,"开源许可  ·  v1.5.0",false,v->h.startActivity(new Intent(h,Licenses.class)));
+        h.btn(tools,"开源许可  ·  v1.6.0",false,v->h.startActivity(new Intent(h,Licenses.class)));
         h.text(h.root,"恢复默认设置",15,Home.TEAL,true).setOnClickListener(v->{
             prefs.edit().clear().apply();h.settings();
         });
