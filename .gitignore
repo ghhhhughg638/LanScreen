@@ -1,0 +1,13 @@
+/deps/
+/localbuild/
+*.jks
+*.keystore
+*.apk
+*.idsig
+*.p12
+*.pem
+*.key
+.env*
+*.log
+__pycache__/
+/app/src/main/assets/scrcpy-server.jar

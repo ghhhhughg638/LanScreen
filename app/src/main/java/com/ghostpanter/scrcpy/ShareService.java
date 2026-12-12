@@ -1,0 +1,163 @@
+package com.ghostpanter.scrcpy;
+import android.app.*;
+import android.content.*;
+import android.content.pm.ServiceInfo;
+import android.hardware.display.*;
+import android.media.*;
+import android.media.projection.*;
+import android.os.*;
+import android.util.DisplayMetrics;
+import android.view.*;
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicReference;
+
+public final class ShareService extends Service {
+    static final AtomicReference<Lan> pending=new AtomicReference<>();
+    static volatile ShareService active;
+    static volatile String message;
+    static final String STOP="cn.lanscreen.STOP";
+    final Handler main=new Handler(Looper.getMainLooper());
+    volatile boolean running;
+    volatile int epoch;
+    Lan lan;
+    MediaProjection projection;
+    VirtualDisplay display;
+    boolean touch,registered;
+    long lastAction;
+    final BroadcastReceiver screen=new BroadcastReceiver(){
+        public void onReceive(Context c,Intent i){end("锁屏已停止共享");}
+    };
+    public IBinder onBind(Intent i){return null;}
+    public int onStartCommand(Intent intent,int flags,int id){
+        if(intent==null||STOP.equals(intent.getAction())){
+            Lan waiting=pending.getAndSet(null);if(waiting!=null)waiting.close();
+            end("共享已停止");return START_NOT_STICKY;
+        }
+        if(running)return START_NOT_STICKY;
+        lan=pending.getAndSet(null);
+        if(lan==null){stopSelf();return START_NOT_STICKY;}
+        touch=intent.getBooleanExtra("touch",false)&&RemoteTouch.active!=null;
+        try{
+            NotificationManager nm=getSystemService(NotificationManager.class);
+            nm.createNotificationChannel(new NotificationChannel("sharing","屏幕共享",NotificationManager.IMPORTANCE_DEFAULT));
+            PendingIntent stop=PendingIntent.getService(this,13,new Intent(this,ShareService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE);
+            Notification n=new Notification.Builder(this,"sharing").setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(touch?"正在共享屏幕和触摸控制":"正在共享屏幕 · 仅观看")
+                .setContentText(lan.peer+"  ·  点此停止共享").setContentIntent(stop)
+                .addAction(new Notification.Action.Builder(null,"停止共享",stop).build()).setOngoing(true).build();
+            if(Build.VERSION.SDK_INT>=29)startForeground(38,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            else startForeground(38,n);
+            Intent result=intent.getParcelableExtra("grant");
+            projection=getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK,result);
+            projection.registerCallback(new MediaProjection.Callback(){
+                public void onStop(){end("系统已结束共享");}
+            },main);
+            registerReceiver(screen,new IntentFilter(Intent.ACTION_SCREEN_OFF));registered=true;
+            running=true;active=this;
+            new Thread(this::capture,"lan-encoder").start();
+            new Thread(this::commands,"lan-input").start();
+        }catch(Exception e){Log.e(e,"projection");end("未能开始共享，请重新授权");}
+        return START_NOT_STICKY;
+    }
+    void commands(){
+        try{
+            lan.socket.setSoTimeout(12500);
+            while(running){
+                int op=lan.in.readUnsignedByte();
+                if(op==Lan.PING)continue;
+                if(op==Lan.END)break;
+                if(!touch||op<Lan.TOUCH||op>Lan.HOME)break;
+                int generation=lan.in.readInt();
+                int ms=0;
+                float[] path=null;
+                if(op==Lan.TOUCH){
+                    ms=lan.in.readUnsignedShort();int count=lan.in.readUnsignedByte();
+                    if(ms<1||ms>1800||count<1||count>64)break;
+                    path=new float[2*count];
+                    for(int i=0;i<path.length;i++)path[i]=lan.in.readUnsignedShort()/65535f;
+                }
+                long now=SystemClock.uptimeMillis();if(now-lastAction<45)continue;lastAction=now;
+                final int duration=ms;final float[] points=path;
+                main.post(()->{
+                    RemoteTouch rt=RemoteTouch.active;
+                    if(running&&generation==epoch&&rt!=null)rt.perform(op,points,duration);
+                });
+            }
+        }catch(Exception ignored){}finally{main.post(()->end("对方已断开"));}
+    }
+    DisplayMetrics metrics(){
+        DisplayMetrics dm=new DisplayMetrics();
+        getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(dm);return dm;
+    }
+    void capture(){
+        try{
+            DataOutputStream out=lan.out;
+            out.writeBoolean(touch);out.flush();
+            while(running){
+                DisplayMetrics dm=metrics();
+                double ratio=Math.min(1,1280.0/Math.max(dm.widthPixels,dm.heightPixels));
+                int w=Math.max(16,((int)(dm.widthPixels*ratio)/16)*16);
+                int h=Math.max(16,((int)(dm.heightPixels*ratio)/16)*16);
+                MediaFormat f=MediaFormat.createVideoFormat("video/avc",w,h);
+                f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+                f.setInteger(MediaFormat.KEY_BIT_RATE,3500000);f.setInteger(MediaFormat.KEY_FRAME_RATE,30);
+                f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1);
+                f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,500000);
+                MediaCodec codec=MediaCodec.createEncoderByType("video/avc");Surface surface=null;
+                try{
+                    codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    surface=codec.createInputSurface();codec.start();
+                    synchronized(this){
+                        if(!running)break;
+                        if(display==null)display=projection.createVirtualDisplay("LanScreen",w,h,dm.densityDpi,
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,surface,null,main);
+                        else{display.resize(w,h,dm.densityDpi);display.setSurface(surface);}
+                    }
+                    out.writeByte(Lan.FORMAT);out.writeInt(++epoch);out.writeInt(w);out.writeInt(h);out.flush();
+                    MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+                    byte[] block=new byte[32768];long nextCheck=0,nextPing=0;
+                    while(running){
+                        if(SystemClock.uptimeMillis()>nextPing){
+                            out.writeByte(Lan.PING);out.flush();nextPing=SystemClock.uptimeMillis()+3000;
+                        }
+                        if(SystemClock.uptimeMillis()>nextCheck){
+                            DisplayMetrics cur=metrics();
+                            if(cur.widthPixels!=dm.widthPixels||cur.heightPixels!=dm.heightPixels)break;
+                            nextCheck=SystemClock.uptimeMillis()+300;
+                        }
+                        int idx=codec.dequeueOutputBuffer(info,100000);
+                        if(idx<0)continue;
+                        try{
+                            if(info.size==0)continue;
+                            ByteBuffer buf=codec.getOutputBuffer(idx);
+                            out.writeByte(Lan.VIDEO);out.writeInt(info.flags);out.writeLong(info.presentationTimeUs);
+                            out.writeInt(info.size);
+                            while(buf.hasRemaining()){
+                                int size=Math.min(buf.remaining(),block.length);buf.get(block,0,size);out.write(block,0,size);
+                            }
+                            out.flush();
+                        }finally{codec.releaseOutputBuffer(idx,false);}
+                    }
+                }finally{
+                    synchronized(this){if(display!=null)display.setSurface(null);}
+                    codec.release();if(surface!=null)surface.release();
+                }
+            }
+        }catch(Exception e){if(running)Log.e(e,"capture");}
+        finally{main.post(()->end("共享已断开，请重新连接"));}
+    }
+    void end(String why){
+        if(active==this||lan!=null)message=why;
+        release();stopSelf();
+    }
+    synchronized void release(){
+        running=false;if(active==this)active=null;
+        if(registered){unregisterReceiver(screen);registered=false;}
+        if(lan!=null){Lan old=lan;lan=null;new Thread(old::close).start();}
+        if(display!=null){display.release();display=null;}
+        if(projection!=null){projection.stop();projection=null;}
+        stopForeground(true);
+    }
+    public void onDestroy(){release();super.onDestroy();}
+}
