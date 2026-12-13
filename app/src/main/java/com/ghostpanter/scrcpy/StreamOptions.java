@@ -44,7 +44,8 @@ final class StreamOptions {
         LinearLayout network=h.card();
         h.text(network,"传输方式",19,Home.INK,true);
         toggle(h,network,"rtc","优先使用 WebRTC","两端开启后优先使用局域网 UDP 视频。连接失败自动改用 TCP。触控始终通过加密连接发送。");
-        toggle(h,network,"motion","高帧率优先","共享端选择 45 或 60 FPS 时，优先硬件 H.264，资源紧张时允许降低分辨率。");
+        toggle(h,network,"motion","高帧率优先","选择 45 或 60 FPS 时，编码跟不上会逐级降低分辨率，稳定后尝试恢复。");
+        h.btn(network,"本机编解码能力    ›",false,v->Controls.inspect(h));
         LinearLayout send=h.card();
         h.text(send,"共享画质",19,Home.INK,true);
         h.text(send,"WebRTC 取消固定码率上限，按网络情况自动调整。下方码率数值和两个开关仅用于 TCP。",14,Home.MUTED,false);
@@ -68,7 +69,7 @@ final class StreamOptions {
         LinearLayout receive=h.card();
         h.text(receive,"观看与控制",19,Home.INK,true);
         toggle(h,receive,"fullscreen","连接后自动全屏","双指轻触画面或按系统返回键退出全屏。");
-        toggle(h,receive,"stats","显示帧率、码率与丢包",null);
+        toggle(h,receive,"stats","显示帧率、码率与丢包","投屏时点顶部统计栏，查看编解码器、耗时和网络情况。");
         toggle(h,receive,"low","低延迟播放","TCP 模式优先显示最新解码画面。兼容性异常时可关闭。");
         LinearLayout tools=h.card();
         h.text(tools,"权限与工具",19,Home.INK,true);
@@ -76,7 +77,7 @@ final class StreamOptions {
         if(Build.VERSION.SDK_INT>=33&&h.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)
             h.btn(tools,"允许通知，方便随时停止",false,v->h.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},10));
         h.btn(tools,"专业模式  ·  ADB 扫码",false,v->h.startActivity(new Intent(h,QrPair.class)));
-        h.btn(tools,"开源许可  ·  v1.6.1",false,v->h.startActivity(new Intent(h,Licenses.class)));
+        h.btn(tools,"开源许可  ·  v1.7.0",false,v->h.startActivity(new Intent(h,Licenses.class)));
         h.text(h.root,"恢复默认设置",15,Home.TEAL,true).setOnClickListener(v->{
             prefs.edit().clear().apply();h.settings();
         });

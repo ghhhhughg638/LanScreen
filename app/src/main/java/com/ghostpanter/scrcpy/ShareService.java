@@ -133,7 +133,11 @@ public final class ShareService extends Service {
                                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,surface,null,main);
                             }
                             String offer=rtc.describe(true);
-                            out.writeByte(Lan.RTC);out.writeInt(++epoch);out.writeUTF(offer);out.flush();
+                            out.writeByte(Lan.RTC);out.writeInt(++epoch);out.writeUTF(offer);
+                            if(session.detail){
+                                out.writeShort(nw);out.writeShort(nh);out.writeByte(opt.fps);out.writeByte(rtc.hardwareMask);
+                            }
+                            out.flush();
                             deadline=SystemClock.elapsedRealtime()+8500;
                         }
                         w=nw;h=nh;
@@ -144,8 +148,21 @@ public final class ShareService extends Service {
                     long now=SystemClock.elapsedRealtime();
                     if(!rtcReady&&now>deadline)break;
                     if(answered&&now>=measure){
+                        int previousWidth=rtc.captureW,previousHeight=rtc.captureH;
                         rtc.sample();
-                        if(session.perf){out.writeByte(Lan.PERF);out.writeShort(rtc.captureRate);out.writeShort(rtc.encodeRate);}
+                        if(previousWidth!=rtc.captureW||previousHeight!=rtc.captureH){
+                            synchronized(this){
+                                if(!running)return;
+                                display.resize(rtc.captureW,rtc.captureH,dm.densityDpi);
+                            }
+                        }
+                        if(session.perf){
+                            out.writeByte(Lan.PERF);out.writeShort(rtc.captureRate);out.writeShort(rtc.encodeRate);
+                            if(session.detail){
+                                out.writeUTF(rtc.encoder);out.writeUTF(rtc.limitation);
+                                out.writeInt(rtc.encodeTenths);out.writeByte(rtc.level);out.writeByte(opt.fps);
+                            }
+                        }
                         out.flush();measure=now+1000;
                     }
                     if(now>ping){out.writeByte(Lan.PING);out.flush();ping=now+2000;}

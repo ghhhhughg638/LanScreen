@@ -45,6 +45,35 @@ final class Controls {
             line.setContentDescription(label+(mark.on?"，已开启":"，已关闭"));
         });
     }
+    static void inspect(Home h){
+        int id=h.cycle;
+        new Thread(()->{
+            java.util.ArrayList<String> rows=new java.util.ArrayList<>();
+            rows.add("系统申报能力\n实际使用的组件请在连接后点顶部统计栏查看。");
+            try{
+                android.media.MediaCodecInfo[] all=new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).getCodecInfos();
+                for(boolean encode:new boolean[]{true,false}){
+                    for(String type:Rtc.FORMATS){
+                        for(android.media.MediaCodecInfo c:all){
+                            if(c.isEncoder()!=encode)continue;
+                            StringBuilder modes=new StringBuilder();
+                            for(int[] size:new int[][]{{1920,1080,60},{1920,1080,30},{1280,720,60},{1280,720,30}}){
+                                if(Rtc.capable(c,Rtc.mime(type),size[0],size[1],size[2])){
+                                    if(modes.length()>0)modes.append("  ·  ");
+                                    modes.append(size[1]).append("p").append(size[2]);
+                                }
+                            }
+                            if(modes.length()==0)continue;
+                            String kind=android.os.Build.VERSION.SDK_INT>=29?"硬件":"可能为硬件";
+                            rows.add(type+"  "+kind+(encode?"编码":"解码")+"\n"+c.getName()+"\n"+modes);
+                        }
+                    }
+                }
+            }catch(RuntimeException e){rows.add("系统未返回完整能力列表");}
+            if(rows.size()==1)rows.add("未检测到匹配的硬件组件\n仍可通过 WebRTC 软件编解码投屏。");
+            h.later(id,()->{if(h.visible&&h.inSettings)choose(h,"本机编解码能力",rows.toArray(new String[0]),-1,null);});
+        },"codec-inspection").start();
+    }
     static void choose(Home h,String title,String[] labels,int selected,IntConsumer apply){
         Dialog d=new Dialog(h,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
         Window w=d.getWindow();
@@ -69,6 +98,10 @@ final class Controls {
             row.addView(words,new LinearLayout.LayoutParams(0,-2,1));
             h.text(words,parts[0],17,current?BLUE:Home.INK,true).setPadding(0,0,0,0);
             if(parts.length>1)h.text(words,parts[1],13,Home.MUTED,false).setPadding(0,h.dp(3),0,0);
+            if(apply==null){
+                if(parts.length>2)h.text(words,parts[2],14,BLUE,true);
+                continue;
+            }
             row.addView(new Mark(h,current,false),h.dp(24),h.dp(24));
             row.setFocusable(true);row.setSelected(current);
             row.setOnClickListener(v->{d.dismiss();apply.accept(index);});

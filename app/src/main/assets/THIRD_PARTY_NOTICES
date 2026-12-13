@@ -1,4 +1,4 @@
-LanScreen 1.6.1 — Android client adapted from Ghostpanter/scrcpy-android
+LanScreen 1.7.0 — Android client adapted from Ghostpanter/scrcpy-android
 https://github.com/Ghostpanter/scrcpy-android/tree/v0.5.19-ghostpanter
 Changes: new pairing interface, discovery, automatic launch, client identity and build.
 ZXing Core 3.5.3, Apache-2.0, https://github.com/zxing/zxing
