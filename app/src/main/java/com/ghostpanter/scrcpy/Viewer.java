@@ -20,6 +20,26 @@ final class Viewer {
     LinearLayout bar;
     volatile long bytes,frames;
     volatile boolean rtcVideo;
+    volatile Rtc activeRtc;
+    volatile int captureFps,encodeFps,receiveFps;
+    volatile String codecName="",loss="—";
+    long prevPackets,prevLost,prevReceived,prevStats;
+    long prevDrawn;
+    void network(org.webrtc.RTCStatsReport report,org.webrtc.RTCStats st){
+        java.util.Map<String,Object> fields=st.getMembers();
+        org.webrtc.RTCStats codec=report.getStatsMap().get(fields.get("codecId"));
+        if(codec!=null)codecName=String.valueOf(codec.getMembers().get("mimeType")).replace("video/","");
+        Object packets=fields.get("packetsReceived"),lost=fields.get("packetsLost"),received=fields.get("framesReceived");
+        if(!(packets instanceof Number)||!(lost instanceof Number)||!(received instanceof Number))return;
+        long p=((Number)packets).longValue(),l=((Number)lost).longValue(),r=((Number)received).longValue();
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(prevStats>0&&now>prevStats){
+            long missed=Math.max(0,l-prevLost),total=p-prevPackets+missed;
+            loss=total>0?String.format(java.util.Locale.ROOT,"%.1f%%",100.0*missed/total):"—";
+            receiveFps=(int)Math.round((r-prevReceived)*1000.0/(now-prevStats));
+        }
+        prevStats=now;prevReceived=r;prevPackets=p;prevLost=l;
+    }
     long lastBytes,lastFrames,lastTime;
     int originalFlags;
     void fullscreen(boolean on){
@@ -43,7 +63,17 @@ final class Viewer {
         long now=android.os.SystemClock.elapsedRealtime(),b=bytes,f=frames;
         if(lastTime!=0&&now>lastTime){
             double seconds=(now-lastTime)/1000.0;
-            info.setText((rtcVideo?"WebRTC  ·  ":"TCP  ·  ")+String.format(java.util.Locale.ROOT,"%s  ·  %d×%d  ·  %.0f FPS  ·  %.2f MB/s",control?"可操作":"仅观看",width,height,(f-lastFrames)/seconds,(b-lastBytes)/seconds/1000000));
+            double mbps=Math.max(0,b-lastBytes)*8.0/seconds/1000000;
+            Rtc rtc=activeRtc;
+            String mode=control?"可操作":"仅观看";
+            if(rtcVideo&&rtc!=null){
+                long drawn=rtc.rendered;
+                String upstream=link.perf?"采集 "+captureFps+" · 编码 "+encodeFps+" · ":"";
+                info.setText(String.format(java.util.Locale.ROOT,
+                    "WebRTC %s · %s · %d×%d · %.2f Mbps · 丢包 %s\n%s接收 %d · 解码 %.0f · 渲染 %.0f FPS",
+                    codecName,mode,width,height,mbps,loss,upstream,receiveFps,(f-lastFrames)/seconds,(drawn-prevDrawn)/seconds));
+                prevDrawn=drawn;
+            }else info.setText(String.format(java.util.Locale.ROOT,"TCP · %s · %d×%d · %.0f FPS · %.2f Mbps",mode,width,height,(f-lastFrames)/seconds,mbps));
         }
         lastTime=now;lastBytes=b;lastFrames=f;
         home.ui.postDelayed(this::stats,1000);
@@ -56,7 +86,7 @@ final class Viewer {
         home.setContentView(root);home.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(android.os.Build.VERSION.SDK_INT>=30)Ui.padForInsets(root,WindowInsets.Type.systemBars());
         info=home.text(root,link.peer+(control?"   ·   触摸协助":"   ·   仅观看"),14,Home.INK,true);
-        info.setGravity(Gravity.CENTER);
+        info.setGravity(Gravity.CENTER);info.setTextSize(12);
         stage=new FrameLayout(home);stage.setBackgroundColor(0xff0a1013);
         root.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
         surface=new SurfaceView(home);stage.addView(surface,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
@@ -162,6 +192,7 @@ final class Viewer {
     }
     void startRtc(Rtc rtc,Surface sink,int token,String offer)throws Exception{
         rtc.open(home);
+        activeRtc=rtc;
         rtc.view(sink,frame->{
             if(done||rtc.closed)return;
             int w=frame.getRotatedWidth(),h=frame.getRotatedHeight();
@@ -187,7 +218,7 @@ final class Viewer {
                 for(org.webrtc.RTCStats st:report.getStatsMap().values()){
                     if(!"inbound-rtp".equals(st.getType()))continue;
                     Object n=st.getMembers().get("bytesReceived");
-                    if(n instanceof Number&&!rtc.closed)bytes=((Number)n).longValue();
+                    if(n instanceof Number&&!rtc.closed){bytes=((Number)n).longValue();network(report,st);}
                 }
             });
         }
@@ -203,6 +234,9 @@ final class Viewer {
             while(!done){
                 int op=in.readUnsignedByte();
                 if(op==Lan.PING)continue;
+                if(op==Lan.PERF&&link.perf&&rtc!=null){
+                    captureFps=in.readUnsignedShort();encodeFps=in.readUnsignedShort();continue;
+                }
                 if(op==Lan.RTC&&link.rtc&&format==null&&rtc==null){
                     int token=in.readInt();String offer=in.readUTF();
                     try{
@@ -215,7 +249,7 @@ final class Viewer {
                 }
                 Packet p=new Packet();
                 if(op==Lan.FORMAT){
-                    if(rtc!=null){rtc.close();rtc=null;rtcVideo=false;}
+                    if(rtc!=null){rtc.close();rtc=null;rtcVideo=false;activeRtc=null;}
                     p.token=in.readInt();p.w=in.readInt();p.h=in.readInt();
                     if(p.w<16||p.h<16||p.w>1920||p.h>1920)break;
                     queue.clear();format=p;config=null;skip=false;queue.add(p);continue;

@@ -110,10 +110,11 @@ public final class ShareService extends Service {
         DataOutputStream out=session.out;
         try(Rtc rtc=new Rtc()){
             try{
+                rtc.motion=opt.enabled("motion");
                 rtc.open(this);
                 DisplayMetrics dm=metrics();
                 int w=0,h=0;
-                long ping=0,deadline=0;
+                long ping=0,deadline=0,measure=0;
                 boolean answered=false;
                 while(running&&!rtcStop&&!rtc.unhealthy()){
                     dm=metrics();
@@ -125,7 +126,7 @@ public final class ShareService extends Service {
                             rtc.resize(nw,nh,opt.fps);
                             synchronized(this){if(!running)return;display.resize(nw,nh,dm.densityDpi);}
                         }else{
-                            Surface surface=rtc.share(nw,nh,opt.fps,opt.kbps);
+                            Surface surface=rtc.share(nw,nh,opt.fps);
                             synchronized(this){
                                 if(!running)return;
                                 display=projection.createVirtualDisplay("LanScreen",nw,nh,dm.densityDpi,
@@ -142,6 +143,11 @@ public final class ShareService extends Service {
                     }
                     long now=SystemClock.elapsedRealtime();
                     if(!rtcReady&&now>deadline)break;
+                    if(answered&&now>=measure){
+                        rtc.sample();
+                        if(session.perf){out.writeByte(Lan.PERF);out.writeShort(rtc.captureRate);out.writeShort(rtc.encodeRate);}
+                        out.flush();measure=now+1000;
+                    }
                     if(now>ping){out.writeByte(Lan.PING);out.flush();ping=now+2000;}
                     Thread.sleep(80);
                 }

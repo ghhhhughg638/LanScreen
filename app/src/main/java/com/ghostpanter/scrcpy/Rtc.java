@@ -23,6 +23,60 @@ final class Rtc implements PeerConnection.Observer, AutoCloseable {
     SurfaceTextureHelper helper;
     VideoSource source;
     VideoTrack local;
+    RtpSender sender;
+    int targetFps;
+    boolean motion=true;
+    volatile long captured,rendered;
+    volatile int captureRate,encodeRate;
+    long prevTime,prevCapture,prevEncode;
+    // A null RTP encoding maximum leaves libwebrtc at its internal default on some builds.
+    // Keep probe headroom ahead of the congestion controller without a fixed preset ceiling.
+    int headroom;
+    volatile long target;
+    void sample(){
+        if(target>headroom*0.65&&headroom<Integer.MAX_VALUE){
+            int next=(int)Math.min(Integer.MAX_VALUE,2L*headroom);
+            if(tune(next))headroom=next;
+        }
+        pc.getStats(report->{
+            for(RTCStats st:report.getStatsMap().values()){
+                if(!"outbound-rtp".equals(st.getType()))continue;
+                Object bps=st.getMembers().get("targetBitrate");
+                if(bps instanceof Number)target=((Number)bps).longValue();
+                Object count=st.getMembers().get("framesEncoded");
+                if(!(count instanceof Number))continue;
+                long now=android.os.SystemClock.elapsedRealtime(),cap=captured,enc=((Number)count).longValue();
+                if(prevTime>0&&now>prevTime){
+                    captureRate=(int)Math.round((cap-prevCapture)*1000.0/(now-prevTime));
+                    encodeRate=(int)Math.round((enc-prevEncode)*1000.0/(now-prevTime));
+                }
+                prevTime=now;prevCapture=cap;prevEncode=enc;
+            }
+        });
+    }
+    boolean tune(int room){
+        RtpParameters p=sender.getParameters();
+        if(p.encodings.isEmpty())return false;
+        if(motion)p.degradationPreference=RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE;
+        for(RtpParameters.Encoding e:p.encodings){
+            if(motion)e.maxFramerate=targetFps;
+            e.maxBitrateBps=room;
+        }
+        return sender.setParameters(p);
+    }
+    void preferHardware(){
+        HardwareVideoEncoderFactory hw=new HardwareVideoEncoderFactory(egl.getEglBaseContext(),true,true);
+        for(VideoCodecInfo info:hw.getSupportedCodecs()){
+            if(!"H264".equalsIgnoreCase(info.name))continue;
+            List<RtpCapabilities.CodecCapability> list=new ArrayList<>(
+                factory.getRtpSenderCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO).codecs);
+            list.sort(Comparator.comparingInt(c->"H264".equalsIgnoreCase(c.name)?0:1));
+            for(RtpTransceiver t:pc.getTransceivers()){
+                if(t.getMediaType()==MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)t.setCodecPreferences(list);
+            }
+            break;
+        }
+    }
     Surface input;
     EglRenderer renderer;
     volatile boolean failed,closed;
@@ -43,16 +97,23 @@ final class Rtc implements PeerConnection.Observer, AutoCloseable {
         cfg.sdpSemantics=SdpSemantics.UNIFIED_PLAN;
         pc=Objects.requireNonNull(factory.createPeerConnection(cfg,this));
     }
-    Surface share(int w,int h,int fps,int kbps){
+    Surface share(int w,int h,int fps){
         helper=SurfaceTextureHelper.create("rtc-source",egl.getEglBaseContext());
+        motion=motion&&fps>=45;
+        targetFps=fps;
         source=factory.createVideoSource(true);
         resize(w,h,fps);
         source.getCapturerObserver().onCapturerStarted(true);
-        helper.startListening(source.getCapturerObserver()::onFrameCaptured);
+        CapturerObserver observer=source.getCapturerObserver();
+        helper.startListening(frame->{captured++;observer.onFrameCaptured(frame);});
         input=new Surface(helper.getSurfaceTexture());
         local=factory.createVideoTrack("screen",source);
-        Objects.requireNonNull(pc.addTrack(local,Collections.singletonList("display")));
-        pc.setBitrate(null,Math.min(kbps,1500)*1000,kbps*1000);
+        sender=Objects.requireNonNull(pc.addTrack(local,Collections.singletonList("display")));
+        if(motion)preferHardware();
+        int start=motion?6000000:2000000;
+        headroom=2*start;
+        tune(headroom);
+        pc.setBitrate(null,start,null);
         return input;
     }
     void resize(int w,int h,int fps){
@@ -61,6 +122,7 @@ final class Rtc implements PeerConnection.Observer, AutoCloseable {
     void view(Surface surface,org.webrtc.VideoSink counter){
         renderer=new EglRenderer("rtc-view");
         renderer.init(egl.getEglBaseContext(),EglBase.CONFIG_PLAIN,new GlRectDrawer());
+        renderer.addRenderListener(timestamp->rendered++);
         renderer.createEglSurface(surface);
         sink=frame->{if(!closed){renderer.onFrame(frame);counter.onFrame(frame);}};
     }
@@ -110,6 +172,7 @@ final class Rtc implements PeerConnection.Observer, AutoCloseable {
         Result r=new Result();
         pc.setRemoteDescription(r,new SessionDescription(offer?SessionDescription.Type.OFFER:SessionDescription.Type.ANSWER,filtered.toString()));
         r.await();
+        if(!offer&&sender!=null&&!tune(headroom))android.util.Log.w("LanScreen","WebRTC declined sender preferences");
     }
     boolean unhealthy(){return failed||(disconnected!=0&&android.os.SystemClock.elapsedRealtime()-disconnected>3000);}
     public void onTrack(RtpTransceiver t){

@@ -51,7 +51,8 @@ final class Lan implements Closeable {
         return android.util.Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(cert),11);
     }
     static final int RTC=13,ANSWER=14,READY=15,FALLBACK=16;
-    boolean rtc;
+    static final int PERF=17;
+    boolean rtc,perf;
     boolean offer;
     void hello(boolean host,boolean send,String invitation,String expectedPin)throws Exception{
         socket.startHandshake();
@@ -60,9 +61,12 @@ final class Lan implements Closeable {
         if(expectedPin!=null&&!pin(cert).equals(expectedPin))throw new IOException("二维码身份不匹配");
         byte[] mine=new byte[32],other=new byte[32],commit=new byte[32];
         new SecureRandom().nextBytes(mine);
-        // Bind the WebRTC capability to the existing nonce commitment. 192 random bits remain.
+        // Preserve the v1.6 marker. An optional stats extension leaves 160 random bits.
         final byte[] marker={76,83,49,54,87,82,84,67};
-        if(rtc)System.arraycopy(marker,0,mine,0,marker.length);
+        if(rtc){
+            System.arraycopy(marker,0,mine,0,marker.length);
+            java.nio.ByteBuffer.wrap(mine).putInt(8,0x46505331);
+        }
         MessageDigest hash=MessageDigest.getInstance("SHA-256");
         if(!host){out.writeBoolean(send);out.writeUTF(invitation);}
         else{
@@ -78,6 +82,7 @@ final class Lan implements Closeable {
         in.readFully(commit);out.write(mine);out.flush();in.readFully(other);
         if(!MessageDigest.isEqual(commit,hash.digest(other)))throw new IOException("连接校验失败");
         rtc=rtc&&MessageDigest.isEqual(marker,java.util.Arrays.copyOf(other,marker.length));
+        perf=rtc&&java.nio.ByteBuffer.wrap(other).getInt(8)==0x46505331;
         hash.update((byte)(offer?1:0));hash.update(cert);hash.update(host?mine:other);
         byte[] v=hash.digest(host?other:mine);
         code=String.format(Locale.ROOT,"%02X%02X  %02X%02X",v[0],v[1],v[2],v[3]);
